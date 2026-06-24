@@ -14,6 +14,10 @@ var CS_PROP = {
   // destination as a guest. Used to scope invite coloring to ONLY the events
   // this mapping invited (never events the destination already attended).
   INVITED_BY: 'csInvitedBy',
+  // Stamped on a proxy invite copy (invite mode with inviteVia): the source
+  // recurring master id an instance copy came from, so cancelling/disqualifying
+  // the master can clean up all of its instance copies with one query.
+  MASTER: 'csMaster',
 };
 
 /** Sheet tab names. */
@@ -37,6 +41,10 @@ var MAPPING_HEADERS = [
   'Destination', 'destCalId',
   'direction', 'copyMode', 'titlePrefix', 'overrideTitle', 'filter',
   'busyOnly', 'excludeCreators', 'color', 'acceptedOnly',
+  // Optional, invite mode only: a calendar you own that originates the
+  // invitation when you can't write to the Source. inviteVia is a name picker;
+  // inviteViaCalId is its resolved id (VLOOKUP), the value the engine reads.
+  'inviteVia', 'inviteViaCalId',
 ];
 
 /** Headers on the CalendarIds lookup tab (name → id). */
@@ -165,6 +173,9 @@ function getMappings() {
       // Optional event color for copies (full/busy); resolved to a Calendar
       // colorId at build time. Blank/unknown -> the calendar's default color.
       m.color = String(m.color || '').trim();
+      // Proxy-invite originator (invite mode). The engine reads the resolved id.
+      m.inviteVia = String(m.inviteVia || '').trim();
+      m.inviteViaCalId = String(m.inviteViaCalId || '').trim();
       m.enabled = (m.enabled === true || String(m.enabled).trim().toUpperCase() === 'TRUE');
       m.busyOnly = (m.busyOnly === true || String(m.busyOnly).trim().toUpperCase() === 'TRUE');
       // When TRUE, only mirror events the source calendar has *accepted* (skip

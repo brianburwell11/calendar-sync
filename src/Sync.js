@@ -57,6 +57,21 @@ function syncMapping(mapping, dryRun) {
   if (mapping.copyMode === COPY_MODE.INVITE) {
     mapping._inviteColorId = colorIdFor_(mapping.color);
     mapping._destWritable = mapping._inviteColorId ? canEditCalendar_(mapping.destCalId) : false;
+
+    // "Invite via" proxy: when the source can't be written to, the invitation is
+    // originated from a calendar you own (inviteVia). That calendar must differ
+    // from both the destination (else you'd invite the destination to its own
+    // event) and the source (writing the source is the case proxying avoids).
+    if (mapping.inviteViaCalId) {
+      if (mapping.inviteViaCalId === mapping.destCalId) {
+        result.note = 'Skipped: inviteVia equals the destination (would invite the destination to its own event)';
+        return result;
+      }
+      if (mapping.inviteViaCalId === mapping.sourceCalId) {
+        result.note = 'Skipped: inviteVia equals the source calendar';
+        return result;
+      }
+    }
   }
 
   var events = listSourceChanges_(mapping, dryRun, result);
@@ -138,22 +153,30 @@ function baseListOpts_(token) {
   if (token) {
     return { syncToken: token, maxResults: 250 };
   }
-  var now = new Date();
-  var timeMin = new Date(now.getTime() - SYNC_WINDOW.PAST_DAYS * 86400000);
-  var timeMax = new Date(now.getTime() + SYNC_WINDOW.FUTURE_DAYS * 86400000);
+  var w = syncWindow_();
   return {
-    timeMin: timeMin.toISOString(),
-    timeMax: timeMax.toISOString(),
+    timeMin: w.timeMin,
+    timeMax: w.timeMax,
     singleEvents: false,
     showDeleted: false,
     maxResults: 250,
   };
 }
 
+/** The bounded sync window as ISO strings, shared by full sync and instance expansion. */
+function syncWindow_() {
+  var now = new Date();
+  return {
+    timeMin: new Date(now.getTime() - SYNC_WINDOW.PAST_DAYS * 86400000).toISOString(),
+    timeMax: new Date(now.getTime() + SYNC_WINDOW.FUTURE_DAYS * 86400000).toISOString(),
+  };
+}
+
 /** Create or update the destination copy for a source event. */
 function applyUpsert_(mapping, src, dryRun, result) {
   if (mapping.copyMode === COPY_MODE.INVITE) {
-    inviteUpsert_(mapping, src, dryRun, result);
+    if (mapping.inviteViaCalId) proxyInviteUpsert_(mapping, src, dryRun, result);
+    else inviteUpsert_(mapping, src, dryRun, result);
     return;
   }
 
@@ -176,7 +199,8 @@ function applyUpsert_(mapping, src, dryRun, result) {
 /** Delete the destination copy for a cancelled source event, if present. */
 function applyDelete_(mapping, src, dryRun, result) {
   if (mapping.copyMode === COPY_MODE.INVITE) {
-    inviteRemove_(mapping, src, dryRun, result);
+    if (mapping.inviteViaCalId) proxyInviteRemove_(mapping, src, dryRun, result);
+    else inviteRemove_(mapping, src, dryRun, result);
     return;
   }
 
@@ -190,13 +214,26 @@ function applyDelete_(mapping, src, dryRun, result) {
 
 /**
  * Invite mode: ensure the destination calendar is an attendee on the SOURCE
- * event, so the event surfaces on the destination calendar without a separate
- * mirrored copy. When we add the guest we also stamp the source event with this
- * mapping's id (CS_PROP.INVITED_BY) so coloring can be scoped to only the events
- * this mapping invited. Always passes sendUpdates:'none', so adding the attendee
- * never emails the org's other guests.
+ * event(s). A non-recurring event is invited directly; a recurring master is
+ * expanded into its individual instances and each one is invited separately, so
+ * the destination gets the whole series rather than only the first occurrence.
+ * (Adding the guest to a recurring master surfaces just one event on the
+ * invitee's calendar; per-instance invites are what make every occurrence show.)
  */
 function inviteUpsert_(mapping, src, dryRun, result) {
+  inviteTargets_(mapping, src).forEach(function (ev) {
+    inviteUpsertOne_(mapping, ev, dryRun, result);
+  });
+}
+
+/**
+ * Add the destination calendar as an attendee on a single concrete event (an
+ * instance or a non-recurring event). When we add the guest we also stamp the
+ * event with this mapping's id (CS_PROP.INVITED_BY) so coloring can be scoped to
+ * only the events this mapping invited. Always passes sendUpdates:'none', so
+ * adding the attendee never emails the org's other guests.
+ */
+function inviteUpsertOne_(mapping, src, dryRun, result) {
   var email = inviteeEmail_(mapping.destCalId);
   var attendees = src.attendees || [];
   var added = false;
@@ -283,8 +320,17 @@ function getEvent_(calId, eventId) {
  * Invite-mode counterpart to the copy delete: drop the destination calendar
  * from the source event's attendees when the event no longer qualifies. A
  * cancelled source event needs no cleanup — it (and its attendee list) is gone.
+ * A recurring master is expanded so the guest is removed from every instance.
  */
 function inviteRemove_(mapping, src, dryRun, result) {
+  if (src.status === 'cancelled') return;
+  inviteTargets_(mapping, src).forEach(function (ev) {
+    inviteRemoveOne_(mapping, ev, dryRun, result);
+  });
+}
+
+/** Remove the destination calendar from a single concrete event's attendees. */
+function inviteRemoveOne_(mapping, src, dryRun, result) {
   if (src.status === 'cancelled') return;
   var email = inviteeEmail_(mapping.destCalId);
   var attendees = src.attendees || [];
@@ -295,6 +341,146 @@ function inviteRemove_(mapping, src, dryRun, result) {
       mapping.sourceCalId, src.id, { sendUpdates: 'none' });
   }
   result.deleted++;
+}
+
+/**
+ * Invite mode, proxy variant (mapping.inviteViaCalId set). Used when you can't
+ * write to the Source: instead of patching the source event, mirror it onto a
+ * calendar you DO own (inviteVia) and add the Destination as a guest on that
+ * copy, so the event lands on the Destination as a pending invitation to
+ * accept/decline. A single mapping owns the copy, so nothing competes over its
+ * attendee list and the Destination's RSVP survives across syncs.
+ *
+ * Recurring masters are expanded per-instance (same reason as direct invite:
+ * inviting a recurring master surfaces only one occurrence for the guest).
+ */
+function proxyInviteUpsert_(mapping, src, dryRun, result) {
+  inviteTargets_(mapping, src).forEach(function (ev) {
+    proxyInviteUpsertOne_(mapping, ev, dryRun, result);
+  });
+}
+
+/**
+ * Create or refresh the inviteVia copy of one concrete event and ensure the
+ * Destination is invited to it. On create, the Destination is added as a
+ * needsAction guest (a pending invitation). On update, only the content fields
+ * are patched — never attendees — so the Destination's accept/decline is
+ * preserved. Always sendUpdates:'none', so no one is emailed.
+ */
+function proxyInviteUpsertOne_(mapping, ev, dryRun, result) {
+  var via = mapping.inviteViaCalId;
+  var existing = findCopy_(via, ev.id, mapping.id);
+  var resource = buildCopyResource(ev, mapping);
+  // Stamp instances with their master id so a master delete/disqualify can find
+  // and clean up every instance copy by one query.
+  if (ev.recurringEventId) resource.extendedProperties.private[CS_PROP.MASTER] = ev.recurringEventId;
+
+  var copyId = existing ? existing.id : null;
+  if (existing) {
+    if (!dryRun) {
+      // Patch content only; omitting attendees leaves the Destination's RSVP intact.
+      Calendar.Events.patch(resource, via, existing.id, { sendUpdates: 'none' });
+    }
+    result.updated++;
+  } else {
+    resource.attendees = [{ email: inviteeEmail_(mapping.destCalId), responseStatus: 'needsAction' }];
+    if (!dryRun) {
+      copyId = Calendar.Events.insert(resource, via, { sendUpdates: 'none' }).id;
+    }
+    result.created++;
+  }
+
+  if (copyId) applyProxyInviteColor_(mapping, copyId, dryRun);
+}
+
+/**
+ * Color the Destination's copy of a proxy invitation. The invitation shares the
+ * proxy copy's event id, so we patch colorId on the Destination by that id;
+ * colorId is per-calendar, so only the Destination's view is affected. Scoped by
+ * a color being set and the Destination being writable (precomputed); no stamp
+ * check is needed because we only ever pass ids we created copies for. The
+ * invitation may not have propagated yet — coloring self-heals on the next sync.
+ */
+function applyProxyInviteColor_(mapping, copyId, dryRun) {
+  var desired = mapping._inviteColorId;
+  if (!desired || !mapping._destWritable) return false;
+  var copy = getEvent_(mapping.destCalId, copyId);
+  if (!copy || copy.colorId === desired) return false;
+  if (!dryRun) {
+    Calendar.Events.patch({ colorId: desired }, mapping.destCalId, copyId, { sendUpdates: 'none' });
+  }
+  return true;
+}
+
+/**
+ * Proxy counterpart to the copy delete: remove the inviteVia copy when the
+ * source event is cancelled or no longer qualifies, which drops the invitation
+ * from the Destination. Removes the copy stamped with this exact source id; if
+ * none exists, the id is treated as a recurring master and every instance copy
+ * stamped with it (CS_PROP.MASTER) is removed.
+ */
+function proxyInviteRemove_(mapping, src, dryRun, result) {
+  if (removeProxyCopy_(mapping, src.id, dryRun, result)) return;
+  removeProxyCopiesByMaster_(mapping, src.id, dryRun, result);
+}
+
+/** Remove one inviteVia copy by its source event id. @return {boolean} found. */
+function removeProxyCopy_(mapping, sourceEventId, dryRun, result) {
+  var existing = findCopy_(mapping.inviteViaCalId, sourceEventId, mapping.id);
+  if (!existing) return false;
+  if (!dryRun) Calendar.Events.remove(mapping.inviteViaCalId, existing.id, { sendUpdates: 'none' });
+  result.deleted++;
+  return true;
+}
+
+/** Remove every inviteVia copy stamped as an instance of the given master id. */
+function removeProxyCopiesByMaster_(mapping, masterId, dryRun, result) {
+  var resp = Calendar.Events.list(mapping.inviteViaCalId, {
+    privateExtendedProperty: [
+      CS_PROP.MASTER + '=' + masterId,
+      CS_PROP.MAPPING + '=' + mapping.id,
+    ],
+    showDeleted: false,
+    maxResults: 250,
+  });
+  (resp.items || []).forEach(function (copy) {
+    if (!dryRun) Calendar.Events.remove(mapping.inviteViaCalId, copy.id, { sendUpdates: 'none' });
+    result.deleted++;
+  });
+}
+
+/**
+ * The concrete event(s) an invite/remove should act on. A non-recurring event
+ * is returned as-is; a recurring master is expanded into its instances within
+ * the sync window so each occurrence is invited (or cleaned up) individually.
+ * Already-materialized exceptions arrive in the delta as standalone events with
+ * no `recurrence`, so they fall through to the single-event path — idempotent.
+ * @return {Array<Object>}
+ */
+function inviteTargets_(mapping, src) {
+  if (!src.recurrence || !src.recurrence.length) return [src];
+  return expandInstances_(mapping.sourceCalId, src.id);
+}
+
+/**
+ * Expand a recurring master into its instances over the sync window, paging
+ * through results. Returns live (non-cancelled) instances.
+ * @return {Array<Object>}
+ */
+function expandInstances_(calId, masterId) {
+  var w = syncWindow_();
+  var collected = [];
+  var pageToken = null;
+  do {
+    var opts = { timeMin: w.timeMin, timeMax: w.timeMax, showDeleted: false, maxResults: 250 };
+    if (pageToken) opts.pageToken = pageToken;
+    var resp = Calendar.Events.instances(calId, masterId, opts);
+    if (resp.items) {
+      collected = collected.concat(resp.items.filter(function (ev) { return ev.status !== 'cancelled'; }));
+    }
+    pageToken = resp.nextPageToken || null;
+  } while (pageToken);
+  return collected;
 }
 
 /**

@@ -125,6 +125,39 @@ function makeFakeCalendar() {
         if (!ev) throw new Error('Not Found: ' + eventId);
         return clone(ev);
       },
+      // Expand a recurring master into its instances. Instances are materialized
+      // into the events map on first enumeration (without bumping the version, as
+      // reading is not a change) so a subsequent patch can mutate them — mirroring
+      // how the real API turns a touched instance into a stored exception. Count
+      // comes from COUNT=N in the master's RRULE (defaults to 1).
+      instances: function (calId, masterId, opts) {
+        opts = opts || {};
+        const c = cal(calId);
+        const master = c.events.get(masterId);
+        if (!master) throw new Error('Not Found: ' + masterId);
+        const rrule = (master.recurrence || []).join(';');
+        const cm = /COUNT=(\d+)/.exec(rrule);
+        const count = cm ? parseInt(cm[1], 10) : 1;
+        for (let n = 0; n < count; n++) {
+          const iid = masterId + '_' + n;
+          if (!c.events.has(iid)) {
+            const inst = clone(master);
+            inst.id = iid;
+            inst.recurringEventId = masterId;
+            delete inst.recurrence;
+            c.events.set(iid, inst); // materialize without bumping the version
+          }
+        }
+        let items = [];
+        for (let n = 0; n < count; n++) items.push(c.events.get(masterId + '_' + n));
+        if (!opts.showDeleted) items = items.filter(function (ev) { return ev.status !== 'cancelled'; });
+        const max = opts.maxResults || 250;
+        const start = opts.pageToken ? parseInt(opts.pageToken, 10) : 0;
+        const page = items.slice(start, start + max).map(clone);
+        const resp = { items: page };
+        if (start + max < items.length) resp.nextPageToken = String(start + max);
+        return resp;
+      },
     },
     Calendars: {
       // Resolve a calendar id; 'primary' returns an email-like id, mirroring how

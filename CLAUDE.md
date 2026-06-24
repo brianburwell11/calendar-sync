@@ -97,13 +97,40 @@ min) or when **Run now** is clicked:
      does *not* trip `isOwnMirror`, which keys on `csSourceEventId`). `"primary"` is
      resolved to the account email (`inviteeEmail_` → `Calendar.Calendars.get`). It needs
      write access to the source calendar and still passes `sendUpdates: "none"`.
-   - **Invite coloring** (`applyInviteColor_`): if a `color` is set and `canEditCalendar_`
+     - **Recurring events** are invited per-instance, not per-master: adding the guest to a
+       recurring master only surfaces one occurrence on the invitee's calendar, so
+       `inviteTargets_` expands a master (`src.recurrence` present) into its instances over
+       `SYNC_WINDOW` via `Calendar.Events.instances` and `inviteUpsert_`/`inviteRemove_`
+       invite/clean up each one individually (`inviteUpsertOne_`/`inviteRemoveOne_`). A
+       non-recurring event — and a materialized exception, which arrives in the delta as a
+       standalone event with no `recurrence` — falls through the single-event path, so
+       re-processing is idempotent.
+     - **`inviteVia` (proxy invite)** is the variant for sources you **can't write to**.
+       Invite mode normally patches the source event, which needs write access. When the
+       optional `inviteViaCalId` is set (a calendar you own), `Sync.js` instead
+       (`proxyInviteUpsert_`/`proxyInviteRemove_`) **mirrors the source onto `inviteVia`**
+       (a stamped copy, via `buildCopyResource` + `findCopy_`, like a normal copy) and adds
+       the destination as a `needsAction` attendee on that copy, so it lands on the
+       destination as a **pending invitation to accept/decline**. One mapping owns the copy,
+       so nothing competes over its attendee list: updates `patch` content only (never
+       attendees), so the destination's RSVP survives. Recurring masters are still expanded
+       per-instance; each instance copy is stamped `CS_PROP.MASTER = <masterId>` so a
+       master cancel/disqualify cleans up every instance copy with one
+       `privateExtendedProperty` query (`removeProxyCopiesByMaster_`). `syncMapping` skips
+       the mapping if `inviteVia` equals the destination (you'd invite the destination to
+       its own event) or the source. **Caveat:** whether the invitation lands as
+       *needsAction* or is auto-accepted depends on Google's runtime when organizer
+       (inviteVia) and invitee (destination) are the **same account** — verify against a
+       real calendar.
+   - **Invite coloring** (`applyInviteColor_`, and `applyProxyInviteColor_` for `inviteVia`):
+     if a `color` is set and `canEditCalendar_`
      allows, it patches `colorId` on the destination's *own* copy of the event (per-calendar,
-     so organizer/other guests are unaffected). It is scoped two ways — only events carrying
-     this mapping's `INVITED_BY` stamp are colored (never events the destination merely
-     already attended), and `syncMapping` skips any mapping where Source == Destination.
-     The destination copy may not have propagated on the first invite; coloring self-heals
-     on the next sync.
+     so organizer/other guests are unaffected). In the direct path it is scoped to events
+     carrying this mapping's `INVITED_BY` stamp (never events the destination merely already
+     attended); the `inviteVia` path colors by the proxy copy's id (the invitation shares
+     it), which is implicitly scoped since we only pass ids we created copies for. The
+     destination copy may not have propagated on the first invite; coloring self-heals on
+     the next sync.
 5. **`Log.js`** appends run rows to the `Log` tab.
 6. **`Menu.js`** (`onOpen`) is the in-Sheet control surface; **`Triggers.js`** installs/
    removes the time-driven trigger.

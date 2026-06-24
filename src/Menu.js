@@ -117,6 +117,7 @@ function menuSetup() {
       'primary', '',
       DIRECTION.SOURCE_TO_DEST, COPY_MODE.FULL, '[Org A] ', '',
       '', false, '', '', false,
+      '', '', // inviteVia (name picker), inviteViaCalId (VLOOKUP fills it)
     ]);
     styleTab_(mappings, MAPPING_HEADERS.length);
     applyMappingsLayout_(mappings, calSheet);
@@ -143,7 +144,7 @@ function menuSetup() {
  */
 var MAPPING_COL_WIDTHS = {
   1: 102, 2: 57, 3: 183, 4: 134, 5: 134, 6: 116,
-  7: 111, 8: 72, 9: 100, 10: 83, 11: 74, 13: 131, 14: 90,
+  7: 111, 8: 72, 9: 100, 10: 83, 11: 74, 13: 131, 14: 90, 16: 134,
 };
 
 /** Notes shown on the Mappings header cells (1-based column → text). */
@@ -152,11 +153,12 @@ var MAPPING_HEADER_NOTES = {
   2: 'whether or not to run this sync rule',
   6: 'primary = main calendar',
   7: 'source_to_dest',
-  8: 'full (details, no attendees), busy (opaque "Busy" block), or invite (add the Destination calendar as an attendee on the source event — no copy)',
+  8: 'full (details, no attendees), busy (opaque "Busy" block), or invite (add the Destination calendar as an attendee on the source event — no copy). With inviteVia set, invite mirrors onto inviteVia and invites the Destination to that copy.',
   9: 'optional prefix on copied titles',
   11: 'optional: only copy events whose title contain this text',
   14: 'optional: event color. A color name or 1-11. Blank = the destination calendar\'s default color. full/busy: colors the copy. invite: colors your own copy on the destination, only for events this mapping invited and only if you can edit that calendar.',
   15: 'TRUE = only copy events the source calendar has accepted (skip invitations that are needsAction, tentative, or declined). Events you organize or that have no guests always pass.',
+  16: 'optional (invite mode): a calendar you OWN used to originate the invitation when you can\'t write to the Source. The event is mirrored here and the Destination is invited to that copy, so it lands on the Destination as a pending invitation to accept/decline. Leave blank to invite on the source event directly.',
 };
 
 /**
@@ -178,6 +180,7 @@ function applyMappingsLayout_(mappingsSheet, calSheet) {
   };
   mappingsSheet.getRange(2, 4, LAST - 1, 1).setFormulaR1C1(lookup(3)); // sourceCalId ← Source
   mappingsSheet.getRange(2, 6, LAST - 1, 1).setFormulaR1C1(lookup(5)); // destCalId ← Destination
+  mappingsSheet.getRange(2, 17, LAST - 1, 1).setFormulaR1C1(lookup(16)); // inviteViaCalId ← inviteVia
 
   // Column widths (column 12 keeps the default).
   Object.keys(MAPPING_COL_WIDTHS).forEach(function (col) {
@@ -187,6 +190,7 @@ function applyMappingsLayout_(mappingsSheet, calSheet) {
   // Hide the VLOOKUP id columns — only the friendly names are meant to show.
   mappingsSheet.hideColumns(4); // sourceCalId
   mappingsSheet.hideColumns(6); // destCalId
+  mappingsSheet.hideColumns(17); // inviteViaCalId
 
   // Checkboxes on the boolean columns.
   mappingsSheet.getRange(2, 2, LAST, 1).insertCheckboxes();  // enabled
@@ -201,6 +205,7 @@ function applyMappingsLayout_(mappingsSheet, calSheet) {
     .build();
   mappingsSheet.getRange(2, 3, LAST, 1).setDataValidation(nameRule); // Source
   mappingsSheet.getRange(2, 5, LAST, 1).setDataValidation(nameRule); // Destination
+  mappingsSheet.getRange(2, 16, LAST, 1).setDataValidation(nameRule); // inviteVia
 
   var directionRule = SpreadsheetApp.newDataValidation()
     .requireValueInList([DIRECTION.SOURCE_TO_DEST], true)

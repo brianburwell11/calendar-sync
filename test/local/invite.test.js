@@ -105,6 +105,69 @@ test('invite: adding the guest stamps the source event with the mapping id', () 
   assert.equal(srcEvent(env, 'e1').extendedProperties.private.csInvitedBy, m.id);
 });
 
+// --- recurring events: a recurring master is expanded into its instances and
+// each one is invited (and stamped) individually, so the destination receives
+// the whole series rather than only the first occurrence.
+
+/** The materialized instances of a recurring master, by convention masterId_N. */
+function instancesOf(env, masterId) {
+  return env.cal.all(SRC).filter(function (e) { return e.recurringEventId === masterId; });
+}
+
+test('invite recurring: every instance of a repeating event gets the destination as an attendee', () => {
+  const { env, g, m } = setup();
+  env.cal.seed(SRC, timedEvent({ id: 'r1', recurrence: ['RRULE:FREQ=WEEKLY;COUNT=3'] }));
+  const r = g.syncMapping(m, false);
+
+  const insts = instancesOf(env, 'r1');
+  assert.equal(insts.length, 3);
+  insts.forEach(function (inst) {
+    assert.deepEqual(inst.attendees, [{ email: DST }]);
+    assert.equal(inst.extendedProperties.private.csInvitedBy, m.id);
+  });
+  assert.equal(r.created, 3);              // one invite per occurrence
+  assert.equal(env.cal.live(DST).length, 0); // still no mirrored copy
+});
+
+test('invite recurring idempotency: a second run re-processing the master does nothing', () => {
+  const { env, g, m } = setup();
+  env.cal.seed(SRC, timedEvent({ id: 'r1', recurrence: ['RRULE:FREQ=WEEKLY;COUNT=3'] }));
+  g.syncMapping(m, false);
+  // Re-seed the master to force it back through the incremental delta.
+  env.cal.seed(SRC, timedEvent({ id: 'r1', recurrence: ['RRULE:FREQ=WEEKLY;COUNT=3'] }));
+  const r = g.syncMapping(m, false);
+  assert.deepEqual([r.created, r.updated, r.deleted], [0, 0, 0]);
+  instancesOf(env, 'r1').forEach(function (inst) {
+    assert.equal(inst.attendees.length, 1);
+  });
+});
+
+test('invite recurring stale cleanup: a series edited out of the qualifying set loses the attendee on every instance', () => {
+  const { env, g, m } = setup({ busyOnly: true });
+  env.cal.seed(SRC, timedEvent({ id: 'r1', transparency: 'opaque', recurrence: ['RRULE:FREQ=WEEKLY;COUNT=3'] }));
+  g.syncMapping(m, false);
+  assert.equal(instancesOf(env, 'r1').length, 3);
+
+  // Master goes transparent -> no longer qualifies under busyOnly.
+  env.cal.seed(SRC, timedEvent({ id: 'r1', transparency: 'transparent', recurrence: ['RRULE:FREQ=WEEKLY;COUNT=3'] }));
+  const r = g.syncMapping(m, false);
+  assert.equal(r.deleted, 3);
+  instancesOf(env, 'r1').forEach(function (inst) {
+    assert.deepEqual(inst.attendees, []);
+  });
+});
+
+test('invite recurring dryRun: counts every occurrence but writes nothing', () => {
+  const { env, g, m } = setup();
+  env.cal.seed(SRC, timedEvent({ id: 'r1', recurrence: ['RRULE:FREQ=WEEKLY;COUNT=3'] }));
+  const r = g.syncMapping(m, true);
+  assert.equal(r.created, 3);
+  instancesOf(env, 'r1').forEach(function (inst) {
+    assert.equal(inst.attendees, undefined); // untouched
+  });
+  assert.equal(g.getSyncToken(m.id), null);
+});
+
 // --- invite + color: color the destination's own copy, scoped to events THIS
 // mapping invited. The fake doesn't model invitation propagation, so tests seed
 // a destination event with the same id to stand in for the propagated copy, and
@@ -200,4 +263,126 @@ test('invite color dryRun: counts the would-be change but writes nothing', () =>
   const r = g.syncMapping(m, true);
   assert.equal(r.updated, 1);
   assert.equal(dstEvent(env, 'e1').colorId, undefined); // no write
+});
+
+// --- invite via a proxy calendar (inviteViaCalId set). For sources you can't
+// write to: the event is mirrored onto a calendar you own (VIA) and the
+// destination is invited to that copy, so it lands on the destination as a
+// pending invitation. The source is never touched.
+
+const VIA = 'via@cal';
+
+test('invite proxy: mirrors the source onto inviteVia and invites the destination, leaving the source untouched', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA });
+  env.cal.seed(SRC, timedEvent({ id: 'e1', summary: 'Standup' }));
+  const r = g.syncMapping(m, false);
+
+  assert.equal(r.created, 1);
+  assert.equal(srcEvent(env, 'e1').attendees, undefined); // source not modified
+
+  const copies = env.cal.live(VIA);
+  assert.equal(copies.length, 1);
+  assert.equal(copies[0].summary, 'Standup');
+  assert.deepEqual(copies[0].attendees, [{ email: DST, responseStatus: 'needsAction' }]);
+  assert.equal(copies[0].extendedProperties.private.csSourceEventId, 'e1');
+  assert.equal(copies[0].extendedProperties.private.csMapping, m.id);
+});
+
+test('invite proxy: "primary" destination is invited by its resolved email', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA, destCalId: 'primary' });
+  env.cal.seed(SRC, timedEvent({ id: 'e1' }));
+  g.syncMapping(m, false);
+  assert.equal(env.cal.live(VIA)[0].attendees[0].email, 'me@primary.example');
+});
+
+test('invite proxy: a source change updates the copy without disturbing the invitee (RSVP preserved)', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA });
+  env.cal.seed(SRC, timedEvent({ id: 'e1', summary: 'Standup' }));
+  g.syncMapping(m, false);
+  env.cal.seed(SRC, timedEvent({ id: 'e1', summary: 'Standup (moved)' })); // source edited
+  const r = g.syncMapping(m, false);
+
+  assert.equal(r.updated, 1);
+  const copy = env.cal.live(VIA)[0];
+  assert.equal(copy.summary, 'Standup (moved)');
+  // The patch never sends attendees, so the invitee survives the content update.
+  assert.deepEqual(copy.attendees, [{ email: DST, responseStatus: 'needsAction' }]);
+});
+
+test('invite proxy stale cleanup: an event edited out of the qualifying set removes the copy', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA, busyOnly: true });
+  env.cal.seed(SRC, timedEvent({ id: 'e1', transparency: 'opaque' }));
+  g.syncMapping(m, false);
+  assert.equal(env.cal.live(VIA).length, 1);
+
+  env.cal.seed(SRC, timedEvent({ id: 'e1', transparency: 'transparent' }));
+  const r = g.syncMapping(m, false);
+  assert.equal(r.deleted, 1);
+  assert.equal(env.cal.live(VIA).length, 0);
+});
+
+test('invite proxy: a cancelled source event removes the copy', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA });
+  env.cal.seed(SRC, timedEvent({ id: 'e1' }));
+  g.syncMapping(m, false);
+  env.cal.cancel(SRC, 'e1');
+  const r = g.syncMapping(m, false);
+  assert.equal(r.deleted, 1);
+  assert.equal(env.cal.live(VIA).length, 0);
+});
+
+test('invite proxy dryRun: counts but writes nothing and persists no token', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA });
+  env.cal.seed(SRC, timedEvent({ id: 'e1' }));
+  const r = g.syncMapping(m, true);
+  assert.equal(r.created, 1);
+  assert.equal(env.cal.live(VIA).length, 0);
+  assert.equal(g.getSyncToken(m.id), null);
+});
+
+test('invite proxy guard: inviteVia equal to the destination is skipped', () => {
+  const { env, g, m } = setup({ inviteViaCalId: DST }); // VIA == destination
+  env.cal.seed(SRC, timedEvent({ id: 'e1' }));
+  const r = g.syncMapping(m, false);
+  assert.deepEqual([r.created, r.updated, r.deleted], [0, 0, 0]);
+  assert.match(r.note, /inviteVia equals the destination/);
+});
+
+test('invite proxy recurring: every instance is mirrored onto inviteVia and the destination invited', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA });
+  env.cal.seed(SRC, timedEvent({ id: 'r1', recurrence: ['RRULE:FREQ=WEEKLY;COUNT=3'] }));
+  const r = g.syncMapping(m, false);
+
+  assert.equal(r.created, 3);
+  const copies = env.cal.live(VIA);
+  assert.equal(copies.length, 3);
+  copies.forEach(function (c) {
+    assert.deepEqual(c.attendees, [{ email: DST, responseStatus: 'needsAction' }]);
+    assert.equal(c.extendedProperties.private.csMaster, 'r1');
+  });
+});
+
+test('invite proxy recurring cleanup: cancelling the master removes every instance copy', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA });
+  env.cal.seed(SRC, timedEvent({ id: 'r1', recurrence: ['RRULE:FREQ=WEEKLY;COUNT=3'] }));
+  g.syncMapping(m, false);
+  assert.equal(env.cal.live(VIA).length, 3);
+
+  env.cal.cancel(SRC, 'r1'); // the master is cancelled; instance copies must be cleaned up
+  const r = g.syncMapping(m, false);
+  assert.equal(r.deleted, 3);
+  assert.equal(env.cal.live(VIA).length, 0);
+});
+
+test('invite proxy color: colors the destination\'s copy of the invitation on a later run', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA, color: 'Tomato' });
+  env.cal.seed(SRC, timedEvent({ id: 'e1' }));
+  g.syncMapping(m, false); // creates the VIA copy; destination copy not yet propagated
+  const copyId = env.cal.live(VIA)[0].id;
+  // Stand in for the invitation having propagated to the destination.
+  env.cal.seed(DST, timedEvent({ id: copyId }));
+  env.cal.seed(SRC, timedEvent({ id: 'e1' })); // re-process via the delta
+  g.syncMapping(m, false);
+
+  assert.equal(dstEvent(env, copyId).colorId, '11');
 });
