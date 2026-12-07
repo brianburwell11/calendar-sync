@@ -386,3 +386,69 @@ test('invite proxy color: colors the destination\'s copy of the invitation on a 
 
   assert.equal(dstEvent(env, copyId).colorId, '11');
 });
+
+// --- proxy invite coloring: the Destination's copy of an invitation shares the
+// inviteVia copy's id. It often isn't there yet when the copy is created, and the
+// source won't reappear in a later delta, so coloring must heal on every run.
+
+/** Simulate the invitation landing on the destination (same id as the via copy). */
+function deliverInvites(env) {
+  env.cal.live(VIA).forEach(function (c) {
+    if (!env.cal.all(DST).some(function (e) { return e.id === c.id; })) {
+      env.cal.seed(DST, timedEvent({ id: c.id, summary: c.summary }));
+    }
+  });
+}
+
+test('invite proxy color: an invitation that propagates AFTER the first run is colored on a later run with no source change', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA, color: 'Tangerine' });
+  env.cal.seed(SRC, timedEvent({ id: 'e1' }));
+  g.syncMapping(m, false);                 // copy created; invitation not on DST yet
+  deliverInvites(env);                     // ...now it arrives
+  const r = g.syncMapping(m, false);       // empty delta from the source
+  const copyId = env.cal.live(VIA)[0].id;
+  assert.equal(dstEvent(env, copyId).colorId, '6');
+  assert.equal(r.updated, 1);
+});
+
+test('invite proxy color: every instance of a recurring event is colored', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA, color: 'Tangerine' });
+  env.cal.seed(SRC, timedEvent({ id: 'r1', recurrence: ['RRULE:FREQ=WEEKLY;COUNT=3'] }));
+  g.syncMapping(m, false);
+  deliverInvites(env);
+  g.syncMapping(m, false);
+  env.cal.live(VIA).forEach(function (c) { assert.equal(dstEvent(env, c.id).colorId, '6'); });
+});
+
+test('invite proxy color: changing the mapping color recolors existing invitations', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA, color: 'Tangerine' });
+  env.cal.seed(SRC, timedEvent({ id: 'e1' }));
+  g.syncMapping(m, false);
+  deliverInvites(env);
+  g.syncMapping(m, false);
+  m.color = 'Basil';
+  g.syncMapping(m, false);
+  assert.equal(dstEvent(env, env.cal.live(VIA)[0].id).colorId, '10');
+});
+
+test('invite proxy color: already-correct and unrelated destination events are left alone', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA, color: 'Tangerine' });
+  env.cal.seed(SRC, timedEvent({ id: 'e1' }));
+  env.cal.seed(DST, timedEvent({ id: 'mine', colorId: '1' }));
+  g.syncMapping(m, false);
+  deliverInvites(env);
+  g.syncMapping(m, false);
+  const r = g.syncMapping(m, false);
+  assert.equal(r.updated, 0);                          // nothing left to recolor
+  assert.equal(dstEvent(env, 'mine').colorId, '1');    // not ours: untouched
+});
+
+test('invite proxy color dryRun: counts but does not recolor', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA, color: 'Tangerine' });
+  env.cal.seed(SRC, timedEvent({ id: 'e1' }));
+  g.syncMapping(m, false);
+  deliverInvites(env);
+  const r = g.syncMapping(m, true);
+  assert.equal(r.updated, 1);
+  assert.equal(dstEvent(env, env.cal.live(VIA)[0].id).colorId, undefined);
+});

@@ -122,15 +122,18 @@ min) or when **Run now** is clicked:
        *needsAction* or is auto-accepted depends on Google's runtime when organizer
        (inviteVia) and invitee (destination) are the **same account** — verify against a
        real calendar.
-   - **Invite coloring** (`applyInviteColor_`, and `applyProxyInviteColor_` for `inviteVia`):
+   - **Invite coloring** (`applyInviteColor_`, and `healProxyInviteColors_` for `inviteVia`):
      if a `color` is set and `canEditCalendar_`
      allows, it patches `colorId` on the destination's *own* copy of the event (per-calendar,
      so organizer/other guests are unaffected). In the direct path it is scoped to events
      carrying this mapping's `INVITED_BY` stamp (never events the destination merely already
      attended); the `inviteVia` path colors by the proxy copy's id (the invitation shares
      it), which is implicitly scoped since we only pass ids we created copies for. The
-     destination copy may not have propagated on the first invite; coloring self-heals on
-     the next sync.
+     destination copy may not have propagated on the first invite. The direct path
+     self-heals because its source patch puts the event back in the next delta; the
+     `inviteVia` path doesn't touch the source, so `healProxyInviteColors_` runs at the end
+     of **every** sync over all of the mapping's copies in `SYNC_WINDOW` (two list calls,
+     then a patch only where the destination's `colorId` differs).
 5. **`Log.js`** appends run rows to the `Log` tab.
 6. **`Menu.js`** (`onOpen`) is the in-Sheet control surface; **`Triggers.js`** installs/
    removes the time-driven trigger.

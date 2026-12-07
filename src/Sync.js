@@ -94,6 +94,19 @@ function syncMapping(mapping, dryRun) {
     }
   });
 
+  // Proxy invites: color every invitation on the Destination, not just those in
+  // this run's delta. The invitation often hasn't propagated when its copy is
+  // first created, and the source event won't reappear in a later delta unless
+  // the source itself changes, so per-event coloring alone never self-heals.
+  if (mapping.copyMode === COPY_MODE.INVITE && mapping.inviteViaCalId) {
+    try {
+      healProxyInviteColors_(mapping, dryRun, result);
+    } catch (e) {
+      result.errors++;
+      logError(mapping.id, 'invite coloring: ' + (e && e.message ? e.message : e));
+    }
+  }
+
   return result;
 }
 
@@ -390,26 +403,54 @@ function proxyInviteUpsertOne_(mapping, ev, dryRun, result) {
     result.created++;
   }
 
-  if (copyId) applyProxyInviteColor_(mapping, copyId, dryRun);
 }
 
 /**
- * Color the Destination's copy of a proxy invitation. The invitation shares the
- * proxy copy's event id, so we patch colorId on the Destination by that id;
- * colorId is per-calendar, so only the Destination's view is affected. Scoped by
- * a color being set and the Destination being writable (precomputed); no stamp
- * check is needed because we only ever pass ids we created copies for. The
- * invitation may not have propagated yet — coloring self-heals on the next sync.
+ * Color the Destination's copy of every proxy invitation this mapping owns.
+ * The invitation shares the inviteVia copy's event id, so we list this mapping's
+ * copies (by the csMapping stamp) and the Destination's events over the sync
+ * window, then patch colorId where the Destination's copy differs. colorId is
+ * per-calendar, so only the Destination's view is affected; scoped to ids we
+ * created copies for. Runs every sync, so an invitation that hadn't propagated
+ * yet (or a changed mapping color) is picked up on the next run. Two list
+ * queries per run, plus one patch per event that actually needs recoloring.
  */
-function applyProxyInviteColor_(mapping, copyId, dryRun) {
+function healProxyInviteColors_(mapping, dryRun, result) {
   var desired = mapping._inviteColorId;
-  if (!desired || !mapping._destWritable) return false;
-  var copy = getEvent_(mapping.destCalId, copyId);
-  if (!copy || copy.colorId === desired) return false;
-  if (!dryRun) {
-    Calendar.Events.patch({ colorId: desired }, mapping.destCalId, copyId, { sendUpdates: 'none' });
-  }
-  return true;
+  if (!desired || !mapping._destWritable) return;
+
+  var w = syncWindow_();
+  var ours = {};
+  listAll_(mapping.inviteViaCalId, {
+    privateExtendedProperty: CS_PROP.MAPPING + '=' + mapping.id,
+    timeMin: w.timeMin, timeMax: w.timeMax, showDeleted: false,
+  }).forEach(function (c) { ours[c.id] = true; });
+  if (!Object.keys(ours).length) return;
+
+  listAll_(mapping.destCalId, {
+    timeMin: w.timeMin, timeMax: w.timeMax, showDeleted: false,
+  }).forEach(function (ev) {
+    if (!ours[ev.id] || ev.status === 'cancelled' || ev.colorId === desired) return;
+    if (!dryRun) {
+      Calendar.Events.patch({ colorId: desired }, mapping.destCalId, ev.id, { sendUpdates: 'none' });
+    }
+    result.updated++;
+  });
+}
+
+/** Events.list paged to completion (no sync token). @return {Array<Object>} */
+function listAll_(calId, opts) {
+  var collected = [];
+  var pageToken = null;
+  do {
+    var o = { maxResults: 250 };
+    Object.keys(opts).forEach(function (k) { o[k] = opts[k]; });
+    if (pageToken) o.pageToken = pageToken;
+    var resp = Calendar.Events.list(calId, o);
+    if (resp.items) collected = collected.concat(resp.items);
+    pageToken = resp.nextPageToken || null;
+  } while (pageToken);
+  return collected;
 }
 
 /**
