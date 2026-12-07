@@ -122,6 +122,148 @@ function resetEventColors_(calId, onlyColorId) {
     '): scanned ' + scanned + ', cleared ' + cleared + '.');
 }
 
+/**
+ * Diagnose invite-mode coloring for a mapping. Replicates applyInviteColor_'s
+ * exact guards and prints, for each upcoming source event, which condition would
+ * stop it from being colored (or that it would be colored). Reads only — writes
+ * nothing, touches no token. Use when an invited event shows the default color.
+ *
+ *   inspectInviteColor_("<mappingId>")
+ *
+ * @param {string} mappingId
+ */
+function inspectInviteColor_(mappingId) {
+  var mapping = findMapping_(mappingId);
+  if (!mapping) {
+    console.log('No mapping with id "' + mappingId + '".');
+    return;
+  }
+  if (mapping.copyMode !== COPY_MODE.INVITE) {
+    console.log('Mapping "' + mappingId + '" copyMode is "' + mapping.copyMode +
+      '", not "invite". This helper only applies to invite mode.');
+    return;
+  }
+
+  var desired = colorIdFor_(mapping.color);
+  console.log('color column="' + mapping.color + '" -> colorId=' +
+    (desired || '(none — coloring disabled)'));
+
+  var role = '(threw — calendar not in CalendarList?)';
+  try { role = Calendar.CalendarList.get(mapping.destCalId).accessRole; } catch (e) {}
+  var writable = role === 'owner' || role === 'writer';
+  console.log('destCalId="' + mapping.destCalId + '" accessRole=' + role +
+    ' -> destWritable=' + writable);
+
+  if (!desired) { console.log('STOP: no color set, so applyInviteColor_ returns early.'); return; }
+  if (!writable) { console.log('STOP: destination not writable, so applyInviteColor_ returns early.'); return; }
+
+  var now = new Date();
+  var resp = Calendar.Events.list(mapping.sourceCalId, {
+    timeMin: now.toISOString(),
+    timeMax: new Date(now.getTime() + 30 * 86400000).toISOString(),
+    singleEvents: true, orderBy: 'startTime', showDeleted: false, maxResults: 50,
+  });
+  var items = resp.items || [];
+  console.log('--- ' + items.length + ' upcoming source event(s); mapping.id="' + mapping.id + '" ---');
+  items.forEach(function (src) {
+    var title = '"' + (src.summary || '(no title)') + '"';
+    var priv = (src.extendedProperties && src.extendedProperties.private) || {};
+    var stamp = priv[CS_PROP.INVITED_BY];
+    if (stamp !== mapping.id) {
+      console.log('SKIP ' + title + ' | INVITED_BY=' + (stamp || '(unstamped)') +
+        ' != mapping.id (not invited by this mapping yet)');
+      return;
+    }
+    var copy = getEvent_(mapping.destCalId, src.id);
+    if (!copy) {
+      console.log('SKIP ' + title + ' | getEvent_(dest, ' + src.id +
+        ') -> NOT FOUND (invite not propagated to destination, or id mismatch)');
+      return;
+    }
+    if (copy.colorId === desired) {
+      console.log('OK   ' + title + ' | already colorId=' + desired);
+      return;
+    }
+    console.log('WOULD COLOR ' + title + ' | dest copy colorId=' +
+      (copy.colorId || '(default)') + ' -> ' + desired);
+  });
+}
+
+/**
+ * Diagnose event colors on a mapping's Destination against Google's custom
+ * labels (API change of 2026-07-07: `eventLabelId` supersedes `colorId`).
+ * Prints the legacy palette entry the mapping's `color` resolves to, the labels
+ * defined on the Destination calendar, and, for each upcoming Destination event,
+ * its `colorId` and `eventLabelId`, marking the ones this mapping produced.
+ * (SYNCED marking relies on private stamps, which only full/busy copies carry on
+ * the Destination; in invite mode, pick out the invited events by title.)
+ * Compare a synced event with one you colored by hand in the UI: if the
+ * hand-colored one carries an `eventLabelId`, the UI now colors via labels.
+ * Reads only — writes nothing, touches no token.
+ *
+ *   inspectColors("<mappingId>")
+ *
+ * @param {string} mappingId
+ */
+function inspectColors(mappingId) {
+  var mapping = findMapping_(mappingId);
+  if (!mapping) {
+    console.log('No mapping with id "' + mappingId + '". Available: ' +
+      getMappings().map(function (m) { return m.id; }).join(', '));
+    return;
+  }
+
+  var desired = colorIdFor_(mapping.color);
+  console.log('color column="' + mapping.color + '" -> colorId=' + (desired || '(none)'));
+
+  // Legacy palette: what Google currently says each colorId looks like.
+  var palette = {};
+  try { palette = Calendar.Colors.get().event || {}; } catch (e) {
+    console.log('Colors.get failed: ' + e);
+  }
+  Object.keys(palette).forEach(function (id) {
+    console.log('palette colorId=' + id + ' bg=' + palette[id].background +
+      (id === desired ? '   <- this mapping' : ''));
+  });
+  if (desired && !palette[desired]) {
+    console.log('WARNING: colorId ' + desired + ' is missing from the legacy palette.');
+  }
+
+  // Custom labels defined on the Destination calendar.
+  var labels = [];
+  try {
+    var cal = Calendar.Calendars.get(mapping.destCalId);
+    labels = (cal.labelProperties && cal.labelProperties.eventLabels) || [];
+  } catch (e) {
+    console.log('Calendars.get(' + mapping.destCalId + ') failed: ' + e);
+  }
+  var labelById = {};
+  console.log('--- ' + labels.length + ' label(s) on destination "' + mapping.destCalId + '" ---');
+  labels.forEach(function (l) {
+    labelById[l.id] = l;
+    console.log('label id=' + l.id + ' name="' + (l.name || '') + '" bg=' + l.backgroundColor);
+  });
+
+  // Upcoming Destination events: synced ones vs. everything else.
+  var now = new Date();
+  var resp = Calendar.Events.list(mapping.destCalId, {
+    timeMin: now.toISOString(),
+    timeMax: new Date(now.getTime() + 30 * 86400000).toISOString(),
+    singleEvents: true, orderBy: 'startTime', showDeleted: false, maxResults: 50,
+  });
+  var items = resp.items || [];
+  console.log('--- ' + items.length + ' upcoming destination event(s) ---');
+  items.forEach(function (ev) {
+    var priv = (ev.extendedProperties && ev.extendedProperties.private) || {};
+    var ours = priv[CS_PROP.MAPPING] === mapping.id || priv[CS_PROP.INVITED_BY] === mapping.id;
+    var label = ev.eventLabelId ? labelById[ev.eventLabelId] : null;
+    console.log((ours ? 'SYNCED ' : 'OTHER  ') + '"' + (ev.summary || '(no title)') + '"' +
+      ' | colorId=' + (ev.colorId || '(none)') +
+      ' | eventLabelId=' + (ev.eventLabelId || '(none)') +
+      (label ? ' ("' + (label.name || '') + '" ' + label.backgroundColor + ')' : ''));
+  });
+}
+
 /** List the calendars the authorized account can see, with ids (for filling Mappings). */
 function listMyCalendars() {
   var cals = Calendar.CalendarList.list({ maxResults: 250 }).items || [];
