@@ -229,10 +229,11 @@ function applyMappingsLayout_(mappingsSheet, calSheet) {
     .build();
   mappingsSheet.getRange(2, 14, LAST, 1).setDataValidation(colorRule); // color
 
-  // Date picker; anything that isn't a date is rejected.
+  // Date picker. Allow-invalid because the engine also reads dates typed as text
+  // (and skips the mapping, with a note, if it can't).
   var dateRule = SpreadsheetApp.newDataValidation()
     .requireDate()
-    .setAllowInvalid(false)
+    .setAllowInvalid(true)
     .build();
   mappingsSheet.getRange(2, 18, LAST, 1).setDataValidation(dateRule); // syncUntil
 

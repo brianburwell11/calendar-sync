@@ -43,6 +43,19 @@ test('getMappings normalizes syncUntil from a date cell, text, or blank', () => 
   assert.deepEqual(Array.from(g.getMappings(), (m) => m.syncUntil), ['2026-07-05', '2026-07-05', '']);
 });
 
+test('typed dates are accepted in common forms, month first', () => {
+  const { g } = setup();
+  ['3/31/2027', '03/31/2027', '3/31/27', '3-31-2027', '3.31.2027', '2027/3/31', '2027-3-31',
+    'Mar 31, 2027', 'March 31 2027', 'march 31st, 2027', '31 March 2027', '31-Mar-2027',
+    'Wed, Mar. 31, 2027', 'Wednesday, March 31, 2027'].forEach((text) => {
+    assert.equal(g.parseSyncUntil_(text), '2027-03-31', text);
+  });
+  assert.equal(g.parseSyncUntil_('3/4/2027'), '2027-03-04');
+  ['31/3/2027', '2/30/2027', '3/31', '3/31/202', 'soon 5', 'Smarch 3, 2027'].forEach((text) => {
+    assert.equal(g.isIsoDate_(g.parseSyncUntil_(text)), false, text);
+  });
+});
+
 test('the limit is inclusive and uses the local date, for timed and all-day events', () => {
   const { env, g, m } = setup({ syncUntil: '2026-07-05' });
   env.cal.seed(SRC, on('2026-07-05', { id: 'late' }, '23:30:00')); // already Jul 6 in UTC

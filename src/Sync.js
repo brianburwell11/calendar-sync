@@ -52,7 +52,7 @@ function syncMapping(mapping, dryRun) {
   }
 
   if (mapping.syncUntil && !isIsoDate_(mapping.syncUntil)) {
-    result.note = 'Skipped: syncUntil "' + mapping.syncUntil + '" is not a valid date (use YYYY-MM-DD)';
+    result.note = 'Skipped: syncUntil "' + mapping.syncUntil + '" is not a valid date (try M/D/YYYY or YYYY-MM-DD)';
     return result;
   }
 

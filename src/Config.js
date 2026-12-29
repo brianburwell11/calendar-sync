@@ -145,7 +145,8 @@ function getSpreadsheet_() {
 /**
  * Normalize a `syncUntil` cell to a 'yyyy-MM-dd' string ('' when blank). Date
  * cells arrive as midnight in the spreadsheet's timezone, so format them there.
- * Other text is returned as typed; syncMapping refuses to run a mapping whose
+ * Text dates are accepted in the common forms (see isoFromText_). Anything else
+ * is returned as typed; syncMapping refuses to run a mapping whose
  * value isn't a valid date rather than silently syncing without a limit.
  * @return {string}
  */
@@ -153,7 +154,46 @@ function parseSyncUntil_(value, ss) {
   if (Object.prototype.toString.call(value) === '[object Date]') {
     return Utilities.formatDate(value, ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd');
   }
-  return String(value || '').trim();
+  var text = String(value || '').trim();
+  return isoFromText_(text) || text;
+}
+
+/**
+ * Convert a typed date to 'yyyy-MM-dd', or '' if the form isn't recognized.
+ * Accepts year-first (2027-3-31), US month-first (3/31/2027, 3-31-27) and month
+ * names in either order (Mar 31, 2027 / Wed, 31st March 2027). Separators may be
+ * / - or . and two-digit years mean 20xx. Deliberately avoids `new Date(text)`,
+ * which guesses a date from almost any text. Doesn't check the day exists;
+ * isIsoDate_ does.
+ * @return {string}
+ */
+function isoFromText_(text) {
+  var iso = function (y, m, d) {
+    var pad = function (n) { return ('0' + n).slice(-2); };
+    return (y.length === 2 ? '20' + y : y) + '-' + pad(m) + '-' + pad(d);
+  };
+  var month = function (name) {
+    var full = ['january', 'february', 'march', 'april', 'may', 'june', 'july',
+      'august', 'september', 'october', 'november', 'december'];
+    var n = name.toLowerCase();
+    if (n === 'sept') return 9;
+    for (var i = 0; i < full.length; i++) {
+      if (n === full[i] || n === full[i].slice(0, 3)) return i + 1;
+    }
+    return 0;
+  };
+
+  var p = /^(\d{4})[\/.-](\d{1,2})[\/.-](\d{1,2})$/.exec(text);
+  if (p) return iso(p[1], p[2], p[3]);
+  p = /^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4}|\d{2})$/.exec(text);
+  if (p) return iso(p[3], p[1], p[2]);
+
+  var named = text.replace(/^(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?,?\s+/i, '');
+  p = /^([a-z]+)\.?[\s-]+(\d{1,2})(?:st|nd|rd|th)?(?:,\s*|[\s-]+)(\d{4}|\d{2})$/i.exec(named);
+  if (p && month(p[1])) return iso(p[3], month(p[1]), p[2]);
+  p = /^(\d{1,2})(?:st|nd|rd|th)?[\s-]+([a-z]+)\.?(?:,\s*|[\s-]+)(\d{4}|\d{2})$/i.exec(named);
+  if (p && month(p[2])) return iso(p[3], month(p[2]), p[1]);
+  return '';
 }
 
 /** @return {boolean} whether `s` is a real calendar date in yyyy-MM-dd form. */
