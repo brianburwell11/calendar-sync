@@ -122,7 +122,10 @@ min) or when **Run now** is clicked:
        attendees), so the destination's RSVP survives. Recurring masters are still expanded
        per-instance; each instance copy is stamped `CS_PROP.MASTER = <masterId>` so a
        master cancel/disqualify cleans up every instance copy with one
-       `privateExtendedProperty` query (`removeProxyCopiesByMaster_`). `syncMapping` skips
+       `privateExtendedProperty` query (`removeProxyCopiesByMaster_`). A shortened or split
+       series drops occurrences without reporting them, so every run also compares all of the
+       mapping's copies in `SYNC_WINDOW` with the live source occurrences and removes the
+       rest (`removeOrphanProxyCopies_`). `syncMapping` skips
        the mapping if `inviteVia` equals the destination (you'd invite the destination to
        its own event) or the source. **Caveat:** whether the invitation lands as
        *needsAction* or is auto-accepted depends on Google's runtime when organizer

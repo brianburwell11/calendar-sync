@@ -63,6 +63,16 @@ function makeFakeCalendar() {
           if (!opts.showDeleted) items = items.filter(function (ev) { return ev.status !== 'cancelled'; });
         }
 
+        // singleEvents: masters are replaced by their occurrences.
+        if (opts.singleEvents) {
+          const byId = new Map();
+          items.forEach(function (ev) {
+            if (!ev.recurrence) byId.set(ev.id, ev);
+            else Calendar.Events.instances(calId, ev.id).items.forEach(function (i) { byId.set(i.id, i); });
+          });
+          items = Array.from(byId.values());
+        }
+
         if (opts.privateExtendedProperty) {
           const filters = [].concat(opts.privateExtendedProperty);
           items = items.filter(function (ev) { return matchesPriv(ev, filters); });
@@ -115,6 +125,15 @@ function makeFakeCalendar() {
           Object.assign(ev.extendedProperties.private, res.extendedProperties.private);
           delete res.extendedProperties;
         }
+        // start/end merge field-by-field (null clears), as in the real API, which
+        // rejects a time that ends up with both kinds.
+        ['start', 'end'].forEach(function (k) {
+          if (!res[k]) return;
+          const t = Object.assign({}, ev[k], res[k]);
+          Object.keys(t).forEach(function (f) { if (t[f] === null) delete t[f]; });
+          if (t.date && t.dateTime) throw new Error('Invalid ' + k + ' time.');
+          res[k] = t;
+        });
         Object.assign(ev, res);
         bump(c, ev);
         return clone(ev);

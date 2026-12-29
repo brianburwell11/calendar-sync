@@ -79,6 +79,7 @@ function syncMapping(mapping, dryRun) {
     }
   }
 
+  mapping._removedCopies = {}; // proxy copy ids already removed (or counted) this run
   var events = listSourceChanges_(mapping, dryRun, result);
 
   events.forEach(function (src) {
@@ -98,6 +99,17 @@ function syncMapping(mapping, dryRun) {
       logError(mapping.id, 'event ' + src.id + ': ' + (e && e.message ? e.message : e));
     }
   });
+
+  // Proxy invites: drop copies whose source occurrence no longer exists. Must
+  // precede coloring, and is skipped if the source or copies can't be listed.
+  if (mapping.copyMode === COPY_MODE.INVITE && mapping.inviteViaCalId) {
+    try {
+      removeOrphanProxyCopies_(mapping, dryRun, result);
+    } catch (e) {
+      result.errors++;
+      logError(mapping.id, 'orphan cleanup: ' + (e && e.message ? e.message : e));
+    }
+  }
 
   // Proxy invites: color every invitation on the Destination, not just those in
   // this run's delta. The invitation often hasn't propagated when its copy is
@@ -287,7 +299,7 @@ function applyDelete_(mapping, src, dryRun, result) {
  * invitee's calendar; per-instance invites are what make every occurrence show.)
  */
 function inviteUpsert_(mapping, src, dryRun, result) {
-  inviteTargets_(mapping, src).forEach(function (ev) {
+  forEachInviteTarget_(mapping, src, result, function (ev) {
     if (startsAfterSyncUntil_(ev.start, mapping)) inviteRemoveOne_(mapping, ev, dryRun, result);
     else inviteUpsertOne_(mapping, ev, dryRun, result);
   });
@@ -391,7 +403,7 @@ function getEvent_(calId, eventId) {
  */
 function inviteRemove_(mapping, src, dryRun, result) {
   if (src.status === 'cancelled') return;
-  inviteTargets_(mapping, src).forEach(function (ev) {
+  forEachInviteTarget_(mapping, src, result, function (ev) {
     inviteRemoveOne_(mapping, ev, dryRun, result);
   });
 }
@@ -428,9 +440,9 @@ function inviteRemoveOne_(mapping, src, dryRun, result) {
  * inviting a recurring master surfaces only one occurrence for the guest).
  */
 function proxyInviteUpsert_(mapping, src, dryRun, result) {
-  inviteTargets_(mapping, src).forEach(function (ev) {
-    if (startsAfterSyncUntil_(ev.start, mapping)) removeProxyCopy_(mapping, ev.id, dryRun, result);
-    else proxyInviteUpsertOne_(mapping, ev, dryRun, result);
+  forEachInviteTarget_(mapping, src, result, function (ev) {
+    // Copies past syncUntil are removed by removeOrphanProxyCopies_.
+    if (!startsAfterSyncUntil_(ev.start, mapping)) proxyInviteUpsertOne_(mapping, ev, dryRun, result);
   });
 }
 
@@ -452,6 +464,8 @@ function proxyInviteUpsertOne_(mapping, ev, dryRun, result) {
   var copyId = existing ? existing.id : null;
   if (existing) {
     if (!dryRun) {
+      resource.start = timeForPatch_(resource.start);
+      resource.end = timeForPatch_(resource.end);
       // Patch content only; omitting attendees leaves the Destination's RSVP intact.
       Calendar.Events.patch(resource, via, existing.id, { sendUpdates: 'none' });
     }
@@ -464,6 +478,61 @@ function proxyInviteUpsertOne_(mapping, ev, dryRun, result) {
     result.created++;
   }
 
+}
+
+/**
+ * An event time safe to PATCH. Patch merges nested fields, so switching between
+ * all-day and timed must null out the other kind, or the API sees both `date`
+ * and `dateTime` and rejects the event ("Invalid start time").
+ */
+function timeForPatch_(time) {
+  return {
+    date: time.date || null,
+    dateTime: time.dateTime || null,
+    timeZone: time.timeZone || null,
+  };
+}
+
+/**
+ * Remove this mapping's inviteVia copies that no longer correspond to a live,
+ * qualifying source occurrence. The delta can't reveal these: when a series is
+ * shortened or split, the dropped occurrences simply stop existing, and
+ * expanding the master returns only the ones that remain. Matches on the
+ * occurrence id, not the master id, because splitting a series moves surviving
+ * occurrences to a new master.
+ */
+function removeOrphanProxyCopies_(mapping, dryRun, result) {
+  var w = syncWindow_();
+  var copies = listAll_(mapping.inviteViaCalId, {
+    privateExtendedProperty: CS_PROP.MAPPING + '=' + mapping.id,
+    timeMin: w.timeMin, timeMax: w.timeMax, showDeleted: false,
+  });
+  if (!copies.length) return;
+
+  var wanted = {};
+  listAll_(mapping.sourceCalId, {
+    timeMin: w.timeMin, timeMax: w.timeMax, singleEvents: true, showDeleted: false,
+  }).forEach(function (src) {
+    if (src.status !== 'cancelled' && !isOwnMirror(src) && qualifies(src, mapping)) wanted[src.id] = true;
+  });
+
+  copies.forEach(function (copy) {
+    if (wanted[copy.extendedProperties.private[CS_PROP.SOURCE_EVENT]]) return;
+    try {
+      removeProxyEvent_(mapping, copy.id, dryRun, result);
+    } catch (e) {
+      result.errors++;
+      logError(mapping.id, 'orphan copy ' + copy.id + ': ' + (e && e.message ? e.message : e));
+    }
+  });
+}
+
+/** Delete one inviteVia copy, counting it once per run (a dry run leaves it listed). */
+function removeProxyEvent_(mapping, copyId, dryRun, result) {
+  if (mapping._removedCopies[copyId]) return;
+  if (!dryRun) Calendar.Events.remove(mapping.inviteViaCalId, copyId, { sendUpdates: 'none' });
+  mapping._removedCopies[copyId] = true;
+  result.deleted++;
 }
 
 /**
@@ -530,8 +599,7 @@ function proxyInviteRemove_(mapping, src, dryRun, result) {
 function removeProxyCopy_(mapping, sourceEventId, dryRun, result) {
   var existing = findCopy_(mapping.inviteViaCalId, sourceEventId, mapping.id);
   if (!existing) return false;
-  if (!dryRun) Calendar.Events.remove(mapping.inviteViaCalId, existing.id, { sendUpdates: 'none' });
-  result.deleted++;
+  removeProxyEvent_(mapping, existing.id, dryRun, result);
   return true;
 }
 
@@ -546,8 +614,7 @@ function removeProxyCopiesByMaster_(mapping, masterId, dryRun, result) {
     maxResults: 250,
   });
   (resp.items || []).forEach(function (copy) {
-    if (!dryRun) Calendar.Events.remove(mapping.inviteViaCalId, copy.id, { sendUpdates: 'none' });
-    result.deleted++;
+    removeProxyEvent_(mapping, copy.id, dryRun, result);
   });
 }
 
@@ -562,6 +629,21 @@ function removeProxyCopiesByMaster_(mapping, masterId, dryRun, result) {
 function inviteTargets_(mapping, src) {
   if (!src.recurrence || !src.recurrence.length) return [src];
   return expandInstances_(mapping.sourceCalId, src.id);
+}
+
+/**
+ * Run fn on each invite target, isolating errors so one bad occurrence can't
+ * abandon the rest of its series.
+ */
+function forEachInviteTarget_(mapping, src, result, fn) {
+  inviteTargets_(mapping, src).forEach(function (ev) {
+    try {
+      fn(ev);
+    } catch (e) {
+      result.errors++;
+      logError(mapping.id, 'event ' + ev.id + ': ' + (e && e.message ? e.message : e));
+    }
+  });
 }
 
 /**

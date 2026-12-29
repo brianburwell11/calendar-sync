@@ -452,3 +452,80 @@ test('invite proxy color dryRun: counts but does not recolor', () => {
   assert.equal(r.updated, 1);
   assert.equal(dstEvent(env, env.cal.live(VIA)[0].id).colorId, undefined);
 });
+
+// --- keeping proxy copies in step with series that change shape ---
+
+/** Seed a weekly series of `n` occurrences and drop any stored ones past the end. */
+function seedSeries(env, n) {
+  env.cal.seed(SRC, timedEvent({ id: 'rec', recurrence: ['RRULE:FREQ=WEEKLY;COUNT=' + n] }));
+  const events = env.cal.cals.get(SRC).events;
+  for (let i = n; i < 10; i++) events.delete('rec_' + i);
+}
+const copyIds = (env) => env.cal.live(VIA)
+  .map((e) => e.extendedProperties.private.csSourceEventId).sort();
+
+test('invite proxy: shortening a series removes the copies of the dropped occurrences', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA });
+  seedSeries(env, 3);
+  g.syncMapping(m, false);
+  assert.deepEqual(copyIds(env), ['rec_0', 'rec_1', 'rec_2']);
+  const kept = env.cal.live(VIA)[0].id;
+
+  seedSeries(env, 1);
+  assert.equal(g.syncMapping(m, true).deleted, 2); // preview counts, removes nothing
+  assert.equal(env.cal.live(VIA).length, 3);
+  assert.equal(g.syncMapping(m, false).deleted, 2);
+  assert.deepEqual(env.cal.live(VIA).map((e) => e.id), [kept]);
+});
+
+test('invite proxy: leftovers from an earlier run are cleaned up without a source change', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA });
+  env.cal.seed(SRC, timedEvent({ id: 'e1' }));
+  g.syncMapping(m, false);
+  const stamps = (mapping) => ({ private: { csSourceEventId: 'gone', csMapping: mapping } });
+  env.cal.seed(VIA, timedEvent({ id: 'orphan', extendedProperties: stamps(m.id) }));
+  env.cal.seed(VIA, timedEvent({ id: 'other', extendedProperties: stamps('another-mapping') }));
+  env.cal.seed(VIA, timedEvent({ id: 'mine' }));
+  assert.equal(g.syncMapping(m, false).deleted, 1);
+  assert.deepEqual(env.cal.live(VIA).map((e) => e.id).filter((id) => !/^gen/.test(id)), ['other', 'mine']);
+});
+
+test('invite proxy dryRun: a disqualified event is counted once', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA });
+  env.cal.seed(SRC, timedEvent({ id: 'e1' }));
+  g.syncMapping(m, false);
+  env.cal.cancel(SRC, 'e1');
+  assert.equal(g.syncMapping(m, true).deleted, 1);
+});
+
+test('invite proxy: nothing is removed when the source cannot be listed', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA });
+  env.cal.seed(SRC, timedEvent({ id: 'e1' }));
+  g.syncMapping(m, false);
+  env.cal.failList(SRC);
+  const r = { created: 0, updated: 0, deleted: 0, errors: 0 };
+  assert.throws(() => g.removeOrphanProxyCopies_(m, false, r));
+  assert.equal(env.cal.live(VIA).length, 1);
+});
+
+test('invite proxy: a timed event that becomes all-day updates its copy', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA });
+  env.cal.seed(SRC, timedEvent({ id: 'e1' }));
+  g.syncMapping(m, false);
+  env.cal.seed(SRC, timedEvent({ id: 'e1', start: { date: '2026-07-01' }, end: { date: '2026-07-02' } }));
+  assert.equal(g.syncMapping(m, false).errors, 0);
+  assert.deepEqual(env.cal.live(VIA)[0].start, { date: '2026-07-01' });
+});
+
+test('invite proxy: one failing occurrence does not stop the rest of the series', () => {
+  const { env, g, m } = setup({ inviteViaCalId: VIA });
+  seedSeries(env, 3);
+  const insert = env.globals.Calendar.Events.insert;
+  env.globals.Calendar.Events.insert = (res, ...rest) => {
+    if (res.extendedProperties.private.csSourceEventId === 'rec_1') throw new Error('boom');
+    return insert(res, ...rest);
+  };
+  const r = g.syncMapping(m, false);
+  assert.deepEqual([r.created, r.errors], [2, 1]);
+  assert.deepEqual(copyIds(env), ['rec_0', 'rec_2']);
+});
