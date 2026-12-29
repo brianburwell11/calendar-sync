@@ -28,6 +28,20 @@ function setSyncToken(mappingId, token) {
   }
 }
 
+/**
+ * The syncUntil value the stored token was produced under ('' = no limit). When
+ * it differs from the mapping's current value, unchanged events need
+ * re-evaluating, so the engine does a full re-sync.
+ * @return {string}
+ */
+function getSyncedUntil(mappingId) {
+  return props_().getProperty(stateKey_(mappingId, 'syncUntil')) || '';
+}
+
+function setSyncedUntil(mappingId, value) {
+  props_().setProperty(stateKey_(mappingId, 'syncUntil'), value || '');
+}
+
 /** Drop the sync token so the next run performs a full re-sync. */
 function resetSyncToken(mappingId) {
   setSyncToken(mappingId, null);

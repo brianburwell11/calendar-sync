@@ -63,6 +63,7 @@ function qualifies(src, mapping) {
   if (mapping.busyOnly && !isBusy_(src)) return false;
   if (creatorExcluded_(src, mapping)) return false;
   if (!passesAcceptedGate_(src, mapping)) return false;
+  if (startsAfterSyncUntil_(src.start, mapping)) return false;
   return true;
 }
 
@@ -84,6 +85,19 @@ function passesAcceptedGate_(src, mapping) {
   }
   if (!me) return true; // not an invitation — nothing to accept
   return me.responseStatus === 'accepted';
+}
+
+/**
+ * True if an event time falls on a day after mapping.syncUntil (inclusive last
+ * day, 'yyyy-MM-dd'; blank = no limit). Compares the event's own local date:
+ * the API returns dateTime with the calendar's UTC offset, so its first ten
+ * characters are the date as shown on the source calendar.
+ * @param {Object} time an event's start (or originalStartTime)
+ * @return {boolean}
+ */
+function startsAfterSyncUntil_(time, mapping) {
+  if (!mapping.syncUntil || !time) return false;
+  return String(time.date || time.dateTime || '').slice(0, 10) > mapping.syncUntil;
 }
 
 /**

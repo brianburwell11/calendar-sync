@@ -118,6 +118,7 @@ function menuSetup() {
       DIRECTION.SOURCE_TO_DEST, COPY_MODE.FULL, '[Org A] ', '',
       '', false, '', '', false,
       '', '', // inviteVia (name picker), inviteViaCalId (VLOOKUP fills it)
+      '', // syncUntil
     ]);
     styleTab_(mappings, MAPPING_HEADERS.length);
     applyMappingsLayout_(mappings, calSheet);
@@ -144,7 +145,7 @@ function menuSetup() {
  */
 var MAPPING_COL_WIDTHS = {
   1: 102, 2: 57, 3: 183, 4: 134, 5: 134, 6: 116,
-  7: 111, 8: 72, 9: 100, 10: 83, 11: 74, 13: 131, 14: 90, 16: 134,
+  7: 111, 8: 72, 9: 100, 10: 83, 11: 74, 13: 131, 14: 90, 16: 134, 18: 100,
 };
 
 /** Notes shown on the Mappings header cells (1-based column → text). */
@@ -159,6 +160,7 @@ var MAPPING_HEADER_NOTES = {
   14: 'optional: event color. A color name or 1-11. Blank = the destination calendar\'s default color. full/busy: colors the copy. invite: colors your own copy on the destination, only for events this mapping invited and only if you can edit that calendar.',
   15: 'TRUE = only copy events the source calendar has accepted (skip invitations that are needsAction, tentative, or declined). Events you organize or that have no guests always pass.',
   16: 'optional (invite mode): a calendar you OWN used to originate the invitation when you can\'t write to the Source. The event is mirrored here and the Destination is invited to that copy, so it lands on the Destination as a pending invitation to accept/decline. Leave blank to invite on the source event directly.',
+  18: 'optional: last date to sync (inclusive). Events starting after this date are not synced, and existing copies after it are removed. Blank = no limit.',
 };
 
 /**
@@ -226,6 +228,13 @@ function applyMappingsLayout_(mappingsSheet, calSheet) {
     .setAllowInvalid(true)
     .build();
   mappingsSheet.getRange(2, 14, LAST, 1).setDataValidation(colorRule); // color
+
+  // Date picker; anything that isn't a date is rejected.
+  var dateRule = SpreadsheetApp.newDataValidation()
+    .requireDate()
+    .setAllowInvalid(false)
+    .build();
+  mappingsSheet.getRange(2, 18, LAST, 1).setDataValidation(dateRule); // syncUntil
 
   // Header-cell notes.
   Object.keys(MAPPING_HEADER_NOTES).forEach(function (col) {

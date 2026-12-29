@@ -82,12 +82,18 @@ min) or when **Run now** is clicked:
 3. **`State.js`** persists, per mapping, the Calendar API **sync token** plus last-run
    metadata in `ScriptProperties`, mirrored to the `State` tab.
 4. **`EventCopy.js`** builds the destination event payload and holds the source-event
-   predicates: `qualifies()` (combines the `filter`, `busyOnly`, `excludeCreators`, and
-   `acceptedOnly` mapping options), `isBusy_`, `creatorExcluded_`, `passesAcceptedGate_`
+   predicates: `qualifies()` (combines the `filter`, `busyOnly`, `excludeCreators`,
+   `acceptedOnly`, and `syncUntil` mapping options), `isBusy_`, `creatorExcluded_`, `passesAcceptedGate_`
    (skips invitations the source calendar's `self` attendee hasn't `accepted`), and the
    `isOwnMirror` echo guard. An
    event that fails `qualifies()` is treated like a deletion (`applyDelete_`), so editing an
    event out of the qualifying set removes its existing copy on the next run.
+   - **`syncUntil`** (inclusive `yyyy-MM-dd`, compared to the event's local start date) also
+     has to bound recurring series, whose master starts before the limit: copy modes end the
+     copied RRULE there (`limitRecurrence_`), and invite modes check each expanded instance.
+     Direct invite only withdraws guests from later events carrying its own `INVITED_BY`
+     stamp. `State.js` stores the value the token was made under; a mismatch forces a full
+     sync. An unparseable value skips the mapping instead of syncing without a limit.
    - **`copyMode: "invite"`** is the exception to "build a copy": instead of writing a
      destination event, `Sync.js`'s `inviteUpsert_`/`inviteRemove_` **patch the source
      event** to add (or remove) the destination calendar as an attendee, so the event

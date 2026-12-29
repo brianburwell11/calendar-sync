@@ -45,6 +45,8 @@ var MAPPING_HEADERS = [
   // invitation when you can't write to the Source. inviteVia is a name picker;
   // inviteViaCalId is its resolved id (VLOOKUP), the value the engine reads.
   'inviteVia', 'inviteViaCalId',
+  // Optional last event date to sync (inclusive).
+  'syncUntil',
 ];
 
 /** Headers on the CalendarIds lookup tab (name → id). */
@@ -141,6 +143,27 @@ function getSpreadsheet_() {
 }
 
 /**
+ * Normalize a `syncUntil` cell to a 'yyyy-MM-dd' string ('' when blank). Date
+ * cells arrive as midnight in the spreadsheet's timezone, so format them there.
+ * Other text is returned as typed; syncMapping refuses to run a mapping whose
+ * value isn't a valid date rather than silently syncing without a limit.
+ * @return {string}
+ */
+function parseSyncUntil_(value, ss) {
+  if (Object.prototype.toString.call(value) === '[object Date]') {
+    return Utilities.formatDate(value, ss.getSpreadsheetTimeZone(), 'yyyy-MM-dd');
+  }
+  return String(value || '').trim();
+}
+
+/** @return {boolean} whether `s` is a real calendar date in yyyy-MM-dd form. */
+function isIsoDate_(s) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  var d = new Date(s + 'T00:00:00Z');
+  return !isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+/**
  * Read the Mappings tab into an array of mapping objects (one per data row).
  * Rows missing an id or source/dest calendar are skipped.
  * @return {Array<Object>}
@@ -176,6 +199,7 @@ function getMappings() {
       // Proxy-invite originator (invite mode). The engine reads the resolved id.
       m.inviteVia = String(m.inviteVia || '').trim();
       m.inviteViaCalId = String(m.inviteViaCalId || '').trim();
+      m.syncUntil = parseSyncUntil_(m.syncUntil, ss);
       m.enabled = (m.enabled === true || String(m.enabled).trim().toUpperCase() === 'TRUE');
       m.busyOnly = (m.busyOnly === true || String(m.busyOnly).trim().toUpperCase() === 'TRUE');
       // When TRUE, only mirror events the source calendar has *accepted* (skip

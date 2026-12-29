@@ -318,6 +318,7 @@ function makeFakeSpreadsheet(initialSheets) {
     insertSheet: function (n) { const s = makeFakeSheet(n); sheets.set(n, s); return s; },
     toast: function () {},
     getId: function () { return 'fake-ss'; },
+    getSpreadsheetTimeZone: function () { return 'America/New_York'; },
   };
   const ui = {
     alert: function () { return 'ok'; },
@@ -337,10 +338,11 @@ function makeFakeSpreadsheet(initialSheets) {
     getActive: function () { return ss; },
     getUi: function () { return ui; },
     newDataValidation: function () {
-      const rule = { inList: null, inRange: null, allowInvalid: null };
+      const rule = { inList: null, inRange: null, date: false, allowInvalid: null };
       const b = {
         requireValueInRange: function (rng, showDropdown) { rule.inRange = rng; return b; },
         requireValueInList: function (vals, showDropdown) { rule.inList = vals; return b; },
+        requireDate: function () { rule.date = true; return b; },
         setAllowInvalid: function (v) { rule.allowInvalid = v; return b; },
         build: function () { return rule; },
       };
@@ -400,6 +402,29 @@ function makeFakeScriptApp() {
 }
 
 // ---------------------------------------------------------------------------
+// Utilities (only the two date formats the engine uses)
+// ---------------------------------------------------------------------------
+/** Wall-clock 'yyyy-MM-dd HH:mm:ss' of a Date in a timezone. */
+function wallClock(date, tz) {
+  return new Intl.DateTimeFormat('sv-SE', {
+    timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).format(date);
+}
+const fakeUtilities = {
+  formatDate: function (date, tz, format) {
+    if (format !== 'yyyy-MM-dd') throw new Error('Unsupported format: ' + format);
+    return wallClock(date, tz).slice(0, 10);
+  },
+  parseDate: function (text, tz, format) {
+    if (format !== 'yyyy-MM-dd HH:mm:ss') throw new Error('Unsupported format: ' + format);
+    const asUtc = Date.parse(text.replace(' ', 'T') + 'Z');
+    const shown = Date.parse(wallClock(new Date(asUtc), tz).replace(' ', 'T') + 'Z');
+    return new Date(asUtc - (shown - asUtc));
+  },
+};
+
+// ---------------------------------------------------------------------------
 // Convenience: assemble a full environment
 // ---------------------------------------------------------------------------
 function makeEnv(opts) {
@@ -413,6 +438,7 @@ function makeEnv(opts) {
     PropertiesService: propsEnv.PropertiesService,
     SpreadsheetApp: ssEnv.SpreadsheetApp,
     ScriptApp: scriptEnv.ScriptApp,
+    Utilities: fakeUtilities,
   };
   return {
     globals: globals,
@@ -439,6 +465,7 @@ function mapping(overrides) {
     excludeCreators: [],
     color: '',
     acceptedOnly: false,
+    syncUntil: '',
   }, overrides || {});
 }
 

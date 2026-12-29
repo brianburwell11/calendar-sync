@@ -51,6 +51,11 @@ function syncMapping(mapping, dryRun) {
     return result;
   }
 
+  if (mapping.syncUntil && !isIsoDate_(mapping.syncUntil)) {
+    result.note = 'Skipped: syncUntil "' + mapping.syncUntil + '" is not a valid date (use YYYY-MM-DD)';
+    return result;
+  }
+
   // Invite mode can color the destination's copy of events it invites, but only
   // when a color is set and we can edit the destination. Resolve both once per
   // run (a single CalendarList.get) rather than per event.
@@ -113,11 +118,17 @@ function syncMapping(mapping, dryRun) {
 /**
  * List the source events to process. Uses the stored sync token for an
  * incremental delta; on first run (no token) or an expired token (410), does a
- * bounded full sync. Persists the new nextSyncToken unless dryRun.
+ * bounded full sync. Persists the new nextSyncToken unless dryRun. A changed
+ * syncUntil also forces a full sync, since the delta omits unchanged events that
+ * now need removing (date moved earlier) or adding (moved later or cleared).
  * @return {Array<Object>}
  */
 function listSourceChanges_(mapping, dryRun, result) {
   var token = getSyncToken(mapping.id);
+  if (token && getSyncedUntil(mapping.id) !== (mapping.syncUntil || '')) {
+    token = null;
+    result.note = 'syncUntil changed -> full resync';
+  }
   try {
     return pageThrough_(mapping, token, dryRun);
   } catch (e) {
@@ -151,6 +162,7 @@ function pageThrough_(mapping, token, dryRun) {
 
     if (!pageToken && resp.nextSyncToken && !dryRun) {
       setSyncToken(mapping.id, resp.nextSyncToken);
+      setSyncedUntil(mapping.id, mapping.syncUntil);
     }
   } while (pageToken);
 
@@ -195,6 +207,7 @@ function applyUpsert_(mapping, src, dryRun, result) {
 
   var existing = findCopy_(mapping.destCalId, src.id, mapping.id);
   var resource = buildCopyResource(src, mapping);
+  if (resource.recurrence) resource.recurrence = limitRecurrence_(mapping, src);
 
   if (existing) {
     if (!dryRun) {
@@ -207,6 +220,46 @@ function applyUpsert_(mapping, src, dryRun, result) {
     }
     result.created++;
   }
+}
+
+/**
+ * A recurring source's rules, ended at mapping.syncUntil so the copied series
+ * stops there. Rules that already end sooner are kept. RRULE can't hold both
+ * COUNT and UNTIL, so COUNT is replaced only when the series really runs past
+ * the limit. (RDATE lines pass through untouched.)
+ * @return {Array<string>}
+ */
+function limitRecurrence_(mapping, src) {
+  if (!mapping.syncUntil) return src.recurrence;
+
+  // End of the last day, in the series' own timezone. All-day series need a
+  // date-only UNTIL; timed series need a UTC timestamp.
+  var end = Utilities.parseDate(mapping.syncUntil + ' 23:59:59',
+    src.start.timeZone || 'UTC', 'yyyy-MM-dd HH:mm:ss');
+  var until = src.start.date
+    ? mapping.syncUntil.replace(/-/g, '')
+    : end.toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+
+  return src.recurrence.map(function (line) {
+    if (!/^RRULE:/i.test(line)) return line;
+    var current = /;?UNTIL=([^;]+)/i.exec(line);
+    if (current && current[1] <= until) return line;
+    if (/COUNT=/i.test(line) && !runsPastSyncUntil_(mapping, src, end)) return line;
+    var parts = line.slice('RRULE:'.length).split(';').filter(function (p) {
+      return p && !/^(UNTIL|COUNT)=/i.test(p);
+    });
+    return 'RRULE:' + parts.concat(['UNTIL=' + until]).join(';');
+  });
+}
+
+/** @return {boolean} whether a recurring source has any occurrence after syncUntil. */
+function runsPastSyncUntil_(mapping, src, end) {
+  var resp = Calendar.Events.instances(mapping.sourceCalId, src.id, {
+    timeMin: end.toISOString(), showDeleted: true, maxResults: 250,
+  });
+  return (resp.items || []).some(function (ev) {
+    return startsAfterSyncUntil_(ev.originalStartTime || ev.start, mapping);
+  });
 }
 
 /** Delete the destination copy for a cancelled source event, if present. */
@@ -235,7 +288,8 @@ function applyDelete_(mapping, src, dryRun, result) {
  */
 function inviteUpsert_(mapping, src, dryRun, result) {
   inviteTargets_(mapping, src).forEach(function (ev) {
-    inviteUpsertOne_(mapping, ev, dryRun, result);
+    if (startsAfterSyncUntil_(ev.start, mapping)) inviteRemoveOne_(mapping, ev, dryRun, result);
+    else inviteUpsertOne_(mapping, ev, dryRun, result);
   });
 }
 
@@ -345,6 +399,12 @@ function inviteRemove_(mapping, src, dryRun, result) {
 /** Remove the destination calendar from a single concrete event's attendees. */
 function inviteRemoveOne_(mapping, src, dryRun, result) {
   if (src.status === 'cancelled') return;
+  // Past syncUntil, only withdraw invitations this mapping added: the
+  // destination may be a genuine guest of later events.
+  if (startsAfterSyncUntil_(src.start, mapping)) {
+    var priv = (src.extendedProperties && src.extendedProperties.private) || {};
+    if (priv[CS_PROP.INVITED_BY] !== mapping.id) return;
+  }
   var email = inviteeEmail_(mapping.destCalId);
   var attendees = src.attendees || [];
   if (!hasAttendee_(attendees, email)) return;
@@ -369,7 +429,8 @@ function inviteRemoveOne_(mapping, src, dryRun, result) {
  */
 function proxyInviteUpsert_(mapping, src, dryRun, result) {
   inviteTargets_(mapping, src).forEach(function (ev) {
-    proxyInviteUpsertOne_(mapping, ev, dryRun, result);
+    if (startsAfterSyncUntil_(ev.start, mapping)) removeProxyCopy_(mapping, ev.id, dryRun, result);
+    else proxyInviteUpsertOne_(mapping, ev, dryRun, result);
   });
 }
 

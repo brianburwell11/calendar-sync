@@ -40,6 +40,7 @@ function inspectMapping(mappingId) {
   console.log('Mapping "' + mapping.id + '" parsed filters:');
   console.log('  filter="' + mapping.filter + '"  busyOnly=' + mapping.busyOnly +
     '  acceptedOnly=' + mapping.acceptedOnly +
+    '  syncUntil=' + (mapping.syncUntil || '(none)') +
     '  excludeCreators=' + JSON.stringify(mapping.excludeCreators));
   if (!mapping.excludeCreators.length) {
     console.log('  NOTE: excludeCreators is empty. Check that the Mappings tab has a ' +
@@ -66,6 +67,7 @@ function inspectMapping(mappingId) {
     if (mapping.busyOnly && !isBusy_(src)) reasons.push('free');
     if (creatorExcluded_(src, mapping)) reasons.push('excludedCreator');
     if (!passesAcceptedGate_(src, mapping)) reasons.push('notAccepted');
+    if (startsAfterSyncUntil_(src.start, mapping)) reasons.push('afterSyncUntil');
     var verdict = reasons.length ? 'SKIP' : 'MIRROR';
     console.log(verdict + ' | "' + (src.summary || '(no title)') + '"' +
       ' | creator=' + creator + ' organizer=' + organizer +
